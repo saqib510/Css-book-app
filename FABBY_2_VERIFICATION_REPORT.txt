@@ -1,0 +1,237 @@
+================================================================================
+FABBY 2.0 — VERIFICATION REPORT
+================================================================================
+Project        : KitabSathi.zip (input) -> Fabby 2.0 (this delivery)
+Package        : com.saqib.kitab  (preserved)
+App label      : Fabby            (preserved)
+versionCode/Name: 13 / "13.0" -> 14 / "2.0"
+
+Labels used below:
+  PASS           = evidence obtained in this session (quoted per item)
+  NOT VERIFIED   = could not be executed here; reason + where it must run
+  FAIL           = attempted and failed (none at delivery time)
+
+--------------------------------------------------------------------------------
+ENVIRONMENT (why some checks are NOT VERIFIED)
+--------------------------------------------------------------------------------
+The agent sandbox has NO Java, NO Gradle/Kotlin, NO Android SDK and outbound
+network restricted to non-Maven hosts (evidence: `java: command not found`,
+ANDROID_HOME empty, no /usr/lib/android-sdk). Therefore `gradle assembleDebug`,
+`gradle testDebugUnitTest` and lint could NOT be executed locally and are
+marked NOT VERIFIED — they must run in GitHub Actions (the preserved workflow)
+or on a dev machine with JDK 17 + Android SDK 35. No build success is claimed.
+
+Checks that WERE executed here: full source inspection + diff review of every
+changed file, brace/paren balance scan, XML well-formedness parse, secret/TODO
+grep, wake-word logic mirror test (Python port of the exact Kotlin algorithm),
+workflow md5 comparison, ZIP create + unzip -t + re-extract + md5 re-check.
+
+--------------------------------------------------------------------------------
+ORIGINAL PROJECT INSPECTED
+--------------------------------------------------------------------------------
+PASS (source inspection). Input zip contained: root build.gradle (AGP 8.7.3,
+Kotlin 2.0.21), settings.gradle, gradle.properties, app/build.gradle
+(compileSdk/targetSdk 35, minSdk 31, versionCode 13), AndroidManifest.xml,
+res/drawable/icon.xml, app/kitab.keystore, .github/workflows/build.yml, and
+8 Kotlin files (MainActivity, Assistant 544 lines, Live, Search, ChatView,
+Models, Orb, Bubble; 1553 lines total). No Gradle wrapper exists (CI uses
+setup-gradle 8.9). No test sources existed. All findings are documented in
+AGENT_HANDOFF.txt sections 1-7.
+
+--------------------------------------------------------------------------------
+FILES CHANGED (modified)
+--------------------------------------------------------------------------------
+app/src/main/java/com/saqib/kitab/Assistant.kt   wake gating, UiState, FGS types,
+                                                 START_STICKY, notification, media-
+                                                 button filtering, offline gates,
+                                                 geminiGrounded/researchOnline,
+                                                 answer() online branch + src tags
+app/src/main/java/com/saqib/kitab/Live.kt        search_online tool + prompt text,
+                                                 uiState on setupComplete
+app/src/main/java/com/saqib/kitab/MainActivity.kt state/online chips, quick access,
+                                                 library search + index status,
+                                                 settings sections (research toggle,
+                                                 wake toggles, BT/background status,
+                                                 diagnostics), API33 notification
+                                                 guard, one-time permission request,
+                                                 duplicate-import guard, tick fixes
+app/src/main/java/com/saqib/kitab/ChatView.kt    per-answer source labels from
+                                                 log src/ref; voice hint line
+app/src/main/java/com/saqib/kitab/Search.kt      API31-34 PDFBox extraction,
+                                                 per-book error isolation, empty-
+                                                 cache re-extract, indexed() helper;
+                                                 API35 native line kept verbatim
+app/src/main/java/com/saqib/kitab/Orb.kt         colours follow Assistant.uiState
+app/src/main/java/com/saqib/kitab/Bubble.kt      orb busy follows uiState
+app/build.gradle                                 version 14/"2.0"; +pdfbox-android
+                                                 2.0.27.0; +junit test dep
+app/src/main/AndroidManifest.xml                 microphone uses-feature;
+                                                 stopWithTask=false on service
+                                                 (permissions/types otherwise kept)
+
+FILES ADDED
+app/src/main/java/com/saqib/kitab/WakeWords.kt   Fabby/Conda variants, normalize,
+                                                 containsWake, builtIns, WakeGate
+app/src/main/java/com/saqib/kitab/Net.kt         Net.isOnline()
+app/src/main/java/com/saqib/kitab/Diag.kt        Diag.snapshot() (no key ever)
+app/src/test/java/com/saqib/kitab/WakeWordsTest.kt  7 JUnit tests
+AGENT_HANDOFF.txt                                full maintainer handoff
+FABBY_2_VERIFICATION_REPORT.txt                  this file
+
+FILES REMOVED: none. No functionality removed; Models.kt and icon.xml untouched
+(diff = 0 lines for Models.kt).
+
+--------------------------------------------------------------------------------
+EXISTING WORKFLOW PRESERVATION
+--------------------------------------------------------------------------------
+PASS. Two pre-existing workflow files differ from each other (input state);
+NEITHER was modified by Fabby 2.0 work:
+- Repo-root .github/workflows/build.yml (live workflow that builds ./*.zip):
+  md5 before = 150364d2d89e5182437ef74be526a604 ; after = same. PASS.
+- Zip-internal .github/workflows/build.yml (original inner workflow):
+  md5 in input zip = b3c4548113a20e0aa802caf229621876 ;
+  md5 in delivered zip (re-extracted and checked) = same. PASS (byte-for-byte).
+Keep exactly one .zip at the repo root or the live workflow's ./*.zip glob
+breaks; do not flatten the zip over the repo root without reading
+AGENT_HANDOFF.txt section 27.
+
+--------------------------------------------------------------------------------
+GRADLE / BUILD / TEST / LINT RESULTS
+--------------------------------------------------------------------------------
+Gradle project configuration .......... NOT VERIFIED (no JDK/Gradle/SDK here)
+Kotlin compilation .................... NOT VERIFIED (same). Mitigations done:
+                                        full diff review of every file, brace/
+                                        paren balance = 0 for all 11 Kotlin
+                                        files, API usage kept to stable surfaces
+                                        already present in the codebase plus
+                                        PDFBox 2.0 PDDocument/PDFTextStripper.
+Android resource processing ........... NOT VERIFIED by build; XML parse PASS
+                                        (manifest + icon well-formed).
+Unit tests ............................ NOT VERIFIED by execution (no JVM).
+                                        WakeWords logic PASS by exact Python
+                                        mirror: 22/22 match cases + gate sequence
+                                        True/False/False/True as tested. The
+                                        JUnit file must be run with
+                                        `gradle testDebugUnitTest` in CI/local.
+Lint .................................. NOT VERIFIED (needs SDK).
+Debug APK build ....................... NOT VERIFIED locally — MUST be produced
+                                        by the preserved GitHub Actions workflow.
+First-run risk to watch in CI: pdfbox-android:2.0.27.0 resolution (Maven
+Central via settings.gradle). Rollback steps: AGENT_HANDOFF.txt section 17.
+
+--------------------------------------------------------------------------------
+FUNCTIONAL CHECKLIST (spec section 16.1)
+--------------------------------------------------------------------------------
+Existing project opens (structure) .... PASS — unzip + full tree inspected
+Gradle configuration .................. NOT VERIFIED — no toolchain here;
+                                        files review-checked (see above)
+Kotlin compilation .................... NOT VERIFIED — see above
+Existing workflow unchanged ........... PASS — md5 evidence above (both files)
+Continuous listening implementation ... PASS by source inspection —
+                                        FGS microphone|mediaPlayback, explicit
+                                        startForeground types, START_STICKY,
+                                        stopWithTask=false, wake lock, mic
+                                        reopen on dead frames, notification
+                                        with Mic/Live actions. NOT device-verified.
+Foreground service .................... PASS by inspection (same evidence);
+                                        runtime startForeground type passing on
+                                        targetSdk 35 included (2.0 fix).
+Fabby wake word ....................... PASS (logic mirror) + grammar wiring
+                                        by inspection; NOT device-verified —
+                                        small-vocab Vosk limits apply (handoff §10)
+Conda wake word ....................... PASS (logic mirror, all forms incl.
+                                        con da/konda/kunda) + grammar wiring;
+                                        NOT device-verified (needs neckband test)
+Wake-word normalization ............... PASS — mirror-tested: case, punctuation,
+                                        whitespace, squashed forms, substring
+                                        rejection (fabulous/secondhand/condemn)
+Gemini Live connection ................ PASS by inspection of preserved v1
+                                        flow + 2.0 gating (connectivity check,
+                                        try/catch around construction, backoff);
+                                        NOT run against the live API here
+Audio streaming lifecycle ............. PASS by inspection (preserved queue/
+                                        track/interrupt handling; askNow cleared
+                                        while Live streams). NOT device-verified.
+Bluetooth media-button handling ....... PASS by inspection: only HEADSETHOOK/
+                                        PLAY_PAUSE/PLAY/PAUSE honoured, context
+                                        behaviour (start/hush TTS/hush Live);
+                                        SCO routing preserved. Physical neckband
+                                        test REQUIRED — not claimed as verified.
+Multi-book PDF library ................ PASS by inspection: import (multi,
+                                        persistable, de-duped), rename/offset/
+                                        delete, search box, index status line;
+                                        existing books JSON untouched.
+PDF search ............................ PASS by inspection + cache-format
+                                        compatibility; API35 native line verbatim;
+                                        API31-34 PDFBox path NOT compiled/run
+                                        here (needs CI + device). NOT VERIFIED run.
+Notes preservation .................... PASS — prefs keys/file/log format
+                                        untouched; src/ref are additive fields;
+                                        old entries render without labels.
+Settings preservation ................. PASS — all v1 keys kept; additions use
+                                        safe defaults (wakefabby/wakeconda/
+                                        research default true).
+Offline fallback ...................... PASS by inspection: Net gate in
+                                        gemini()/Live creation/reconnect (15 s),
+                                        local wake/books/notes unaffected, honest
+                                        offline copy. NOT device-verified.
+Online research ....................... PASS by inspection: REST google_search
+                                        grounding, citations only from
+                                        groundingMetadata chunks, 400-fallback
+                                        without invented sources, classifier +
+                                        Live-tool triggers, research toggle.
+                                        NOT run against the live API here; model
+                                        entitlement dependent (fallback covers).
+UI state synchronization .............. PASS by inspection: UiState set at all
+                                        major transitions, 400 ms tick renders
+                                        chip/orb/settings status from it; legacy
+                                        status strings preserved for comparisons.
+Error handling ........................ PASS by inspection: offline, 429/404/
+                                        400/5xx mapping, mic reopen, per-book
+                                        search isolation, permission dialog.
+ZIP integrity ......................... PASS — `unzip -t` clean, re-extracted,
+                                        inner workflow md5 re-checked, contains
+                                        AGENT_HANDOFF.txt + this report + full
+                                        sources + original inner workflow.
+
+--------------------------------------------------------------------------------
+DATA COMPATIBILITY
+--------------------------------------------------------------------------------
+PASS by inspection: prefs file "p" and every v1 key preserved (full table in
+AGENT_HANDOFF.txt §19); search cache filename/format identical across
+extractors; log entries only gain optional src/ref; books JSON schema
+unchanged; same applicationId + same signing keystore => in-place upgrade.
+
+--------------------------------------------------------------------------------
+SECURITY CHECKS
+--------------------------------------------------------------------------------
+PASS: grep found no API keys, no TODO/FIXME placeholders in sources;
+Diag.snapshot never outputs the key value; keys remain only in prefs and
+request headers/URLs as per API requirements. Pre-existing debug keystore in
+app/build.gradle retained deliberately (CI upgrade compatibility) — flagged
+in handoff §33.
+
+--------------------------------------------------------------------------------
+KNOWN ISSUES / NOT IMPLEMENTED / DEVICE TESTING REQUIRED
+--------------------------------------------------------------------------------
+- APK build, unit-test execution, lint: NOT VERIFIED in this sandbox (no
+  JDK/Android SDK). Run via preserved GitHub Actions workflow on push.
+- Wake-word accuracy (Fabby/Conda), Live audio quality, SCO neckband calls,
+  neckband button mapping, barge-in behaviour, airplane-mode pass, PDFBox
+  search on API 31-34, OEM background survival: REQUIRE physical device
+  testing (checklist in AGENT_HANDOFF.txt §31). Nothing above claims them.
+- Google Search grounding may be unavailable for some model/key combos;
+  implemented fallback reports sources as unverified instead of inventing.
+- No feature from the spec was dropped. Deliberately NOT done: AndroidX/
+  Compose rewrite (risk without need), MediaButtonReceiver from androidx.media
+  (framework MediaSession already covers exposed headset/media keys),
+  BLUETOOTH_CONNECT permission (no bonded-device enumeration anywhere).
+
+--------------------------------------------------------------------------------
+DELIVERY
+--------------------------------------------------------------------------------
+KitabSathi.zip rebuilt from the validated staging tree and re-verified with
+unzip -t + inner-workflow md5 after the final rebuild. Final APK must be
+built by GitHub Actions using the unchanged repo-root workflow.
+
+--- end of report ---

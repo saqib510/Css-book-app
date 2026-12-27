@@ -1,0 +1,682 @@
+================================================================================
+FABBY 2.0 — AGENT HANDOFF
+================================================================================
+Complete maintainer briefing for this codebase. Written against the FINAL
+Fabby 2.0 code (not the old plan). Read this before changing anything.
+
+--------------------------------------------------------------------------------
+1. PROJECT NAME AND PURPOSE
+--------------------------------------------------------------------------------
+Fabby is a personal, continuously-listening AI voice assistant for Android,
+built around imported PDF books ("Kitab Sathi" was the original project name;
+the user-facing app label is "Fabby"). The user talks hands-free — including
+over a Bluetooth neckband — asks questions about multiple imported PDF books,
+gets spoken answers in Urdu or English, saves notes/word-meanings/revision
+points, and can request online research for current information.
+
+Language of the UI: mostly Roman Urdu, dark navy theme. Keep that voice.
+
+--------------------------------------------------------------------------------
+2. PACKAGE / IDENTITY
+--------------------------------------------------------------------------------
+- applicationId / namespace : com.saqib.kitab      (do not rename; data depends on it)
+- App label                 : "Fabby"              (AndroidManifest.xml)
+- versionCode 14, versionName "2.0"                (app/build.gradle)
+- minSdk 31 (Android 12), targetSdk 35, compileSdk 35
+- Debug signing uses the committed app/kitab.keystore (alias/passwords are in
+  app/build.gradle, pre-existing). This lets GitHub Actions produce an
+  installable, upgrade-compatible APK. Do not "fix" this into a release setup
+  without the owner.
+
+--------------------------------------------------------------------------------
+3. DIRECTORY STRUCTURE (inside KitabSathi.zip)
+--------------------------------------------------------------------------------
+  build.gradle                     root plugins (AGP 8.7.3, Kotlin 2.0.21, apply false)
+  settings.gradle                  pluginManagement + dependencyResolutionManagement, include ':app'
+  gradle.properties                android.useAndroidX=true (no AndroidX deps are used)
+  app/build.gradle                 app module: SDK levels, signing, dependencies
+  app/kitab.keystore               debug keystore (see section 2)
+  app/src/main/AndroidManifest.xml permissions, MainActivity, Assistant service
+  app/src/main/java/com/saqib/kitab/
+      MainActivity.kt  Assistant.kt  Live.kt  ChatView.kt  Search.kt
+      Models.kt  Orb.kt  Bubble.kt  WakeWords.kt  Net.kt  Diag.kt
+  app/src/test/java/com/saqib/kitab/WakeWordsTest.kt   (Fabby 2.0, JUnit4)
+  app/src/main/res/drawable/icon.xml                   launcher icon (vector)
+  .github/workflows/build.yml      ORIGINAL inner workflow — see section 27. DO NOT EDIT.
+  AGENT_HANDOFF.txt                this file
+  FABBY_2_VERIFICATION_REPORT.txt  Fabby 2.0 verification evidence
+
+There is NO Gradle wrapper in the project (never existed). CI installs
+Gradle 8.9 via gradle/actions/setup-gradle and calls `gradle assembleDebug`.
+Locally you need your own Gradle 8.9 + JDK 17 + Android SDK 35, or just use CI.
+
+The Vosk model is NOT in the repo. CI downloads vosk-model-small-en-us-0.15
+into app/src/main/assets/model-en-us and writes a "uuid" file containing "v1".
+StorageService.unpack() expects exactly that layout at runtime.
+
+--------------------------------------------------------------------------------
+4. KEY FILES AND RESPONSIBILITIES
+--------------------------------------------------------------------------------
+MainActivity.kt (Activity, programmatic UI — no XML layouts, no Compose)
+  - Builds 5 tabs in code: Home, Chat (ChatView), Kitabein (library), Notes,
+    Settings. Bottom bar switches visibility (open(n)).
+  - Home: title, Orb, status line, state chip (stateChip), online/offline chip
+    (onlineChip), language picks (ur/en), Mic/Stop/Chat buttons, Live toggle,
+    quick-access row (Kitabein/Chat/Notes/Settings), floating-window button,
+    LIVE PREVIEW text, page image preview.
+  - A 400 ms tick Runnable syncs ALL UI from Assistant companion state and
+    from SharedPreferences. Anything you add to the UI must be refreshed there.
+  - Library tab: book shelf (show()), inline search box (libFilter field),
+    tap a book -> edit(i) dialog (rename, PDF-page offset, delete).
+    Import via ACTION_OPEN_DOCUMENT (multi-select, persistable URIs).
+    Duplicate URIs are skipped (Fabby 2.0).
+  - Notes tab: chips for answer / notes / words / review / log (same pref keys
+    as always), tap chip -> tab field changes, tick re-renders content().
+    "PDF save karein" exports the current tab text to Downloads (PdfDocument).
+  - Settings tab sections: AI & CONNECTIVITY (API key field, key test via
+    Models.refresh, model + live-model pickers, online-research toggle),
+    voice speed SeekBar, VOICE & LISTENING — WAKE NAAM (wakeInfo status,
+    Fabby/Conda checkboxes, teach-a-name recording, typed custom name),
+    BLUETOOTH / NECKBAND status (btStatus), BACKGROUND status (fgStatus,
+    always-listen checkbox, wakelive checkbox, app-details button),
+    PERMISSIONS buttons, APPLICATION (diagnostics dialog + clipboard copy).
+  - permissions() builds the permission rows; Notifications row only exists on
+    API 33+. deviceLabel() describes the current communication device.
+  - send(action,msg,path,type) is the ONLY way UI talks to the service:
+    startForegroundService(Assistant) after checking RECORD_AUDIO. Without the
+    permission it shows an explanation dialog (Fabby 2.0) and sets
+    Assistant.uiState = PERMISSION_REQUIRED. It never starts the service
+    without permission (Android 12+ mic-FGS rules).
+  - onUserLeaveHint/onResume show/hide the floating Bubble.
+
+Assistant.kt (Service — the brain; foreground microphone service)
+  - Companion object holds ALL UI-visible state as @Volatile vars:
+    status (Roman Urdu line), micOn, level (0..1 mic level), feed (preview
+    text), nameInfo, pending, chatWait, chatError, began, learningNow, and
+    (Fabby 2.0) uiState: UiState enum { IDLE, LISTENING, WAKE_DETECTED,
+    THINKING, SPEAKING, CONNECTING, OFFLINE, ERROR, PERMISSION_REQUIRED }.
+    WARNING: other code compares status strings literally ("Band hai",
+    startsWith("Sun"/"Soch"/"Jawab"/"Live")). Keep those strings stable or
+    update every caller. uiState is the new structured mirror of the same
+    transitions — set both (status + uiState) at transition points.
+  - onCreate: notification channel "a" ("Fabby listening"), startForeground
+    with explicit types MICROPHONE|MEDIA_PLAYBACK, TTS init, MediaSession
+    (neckband buttons, section 15), Vosk model unpack, micLoop thread.
+  - onStartCommand actions (string actions, no AIDL):
+      null (start)  "mic" toggle mic, "stop" hush TTS/Live, "live" toggle
+      Live session, "chat" (+extras text/file/mime), "lang" restart Live,
+      "reload" rebuild Vosk grammar, "learn" teach wake name (3 samples),
+      "repeat" re-speak last answer, "floatshow"/"floathide" Bubble.
+    Returns START_STICKY (Fabby 2.0): system may restart with null intent;
+    the null case is handled (onCreate did the work). Force-stop and revoked
+    mic permission still stop Fabby — that is Android by design, never claim
+    otherwise in UI text.
+  - micLoop() (single dedicated thread, owns AudioRecord + Vosk Recognizer):
+    modes 0 idle-wake, 1 capturing utterance, 2 thinking, 3 speaking.
+    See sections 9-11. stop/join in onDestroy; alive flag ends the loop.
+  - answer(input) — text/voice Q&A pipeline (section 18).
+  - gemini() — REST generateContent with retries (section 12).
+  - geminiGrounded() + researchOnline() — online research (section 20).
+  - page()/pages()/picked() — PDF page rendering to JPEG for Gemini vision.
+  - remember()/rememberUrdu()/save() — persistence (section 19).
+  - wav()/inline()/text() helpers; say() TTS; beep() route-aware tone;
+    claimButton() plays a silent static track so Android routes headset
+    buttons to this MediaSession; toggle() mic on/off + notification refresh.
+
+Live.kt (Gemini Live BidiGenerateContent WebSocket client)
+  - One instance per conversation (Assistant.live, guarded by wantLive/
+    keepLive/retryAt). Sends setup with system prompt, tools, transcription
+    languages; streams mic PCM up (mic(frame, headset)), plays 24 kHz return
+    audio on an AudioTrack (voice-communication usage when Bluetooth SCO),
+    handles interruptions (hush), tool calls (open_page/search_books/
+    search_online/save), and transcriptions into Assistant.feed.
+  - The constructor opens the socket immediately; Assistant wraps creation in
+    try/catch and gates it on connectivity (Fabby 2.0). onFailure/onClosing
+    call Assistant.liveEnded() which owns backoff/reconnect policy.
+
+ChatView.kt (chat tab)
+  - Messenger UI over the same log: bubbles from prefs "log", "Soch" (thinking)
+    collapsibles, optional page-image thumbnails, book/page picker with live
+    PdfRenderer previews, file attach (image/PDF, copied to cache).
+  - Fabby 2.0: each assistant bubble gets a source label from log "src"/"ref"
+    (📚 book…, 🌐 Online research…, 📎 file, ✨ model). Header hints at the
+    voice path (Home mic / wake name).
+
+Search.kt (offline multi-book keyword search)
+  - find(ctx, words, progress): per book, cached page texts, keyword scoring,
+    best page snippet out. extract(): API>=35 native, else PDFBox (section 17).
+    indexed(ctx, uri): cache exists (Library status line).
+
+Models.kt — refresh(prefs): GET /v1beta/models with the user's key, splits
+  results into text models ("models") and live models ("livemodels"), stores
+  choices, auto-picks defaults. errors are Roman-Urdu strings shown in Settings.
+
+Orb.kt — Canvas voice orb. Colour now follows Assistant.uiState (listening
+  cyan/violet, speaking green-teal, thinking/connecting violet fast-spin,
+  offline amber, error red, muted when mic off). Waveform follows the REAL mic
+  level (Assistant.level). Bubble.kt is the draggable overlay window reusing
+  Orb + status + Live/Stop/open/close buttons.
+
+WakeWords.kt (Fabby 2.0, pure Kotlin, NO Android imports — unit-testable)
+  - fabbyVariants / condaVariants / legacyExtras, normalize(), tokens(),
+    containsWake(text, triggers), builtIns(fabbyOn, condaOn), WakeGate
+    (2.5 s debounce so partial+final results of one utterance fire once).
+
+Net.kt (Fabby 2.0) — Net.isOnline(ctx) via ConnectivityManager
+  NET_CAPABILITY_INTERNET. Gates Gemini/Live work only; local wake-word,
+  books and notes never depend on it.
+
+Diag.kt (Fabby 2.0) — Diag.snapshot(ctx, prefs): version, SDK, device,
+  service state, online?, model NAMES (never the key value), wake toggles,
+  comm-device type, permissions, battery-opt status, book/log counts.
+  Shown/copied from Settings -> Diagnostics.
+
+--------------------------------------------------------------------------------
+5. BUILD CONFIGURATION
+--------------------------------------------------------------------------------
+- Root build.gradle: AGP 8.7.3, Kotlin Android plugin 2.0.21 (apply false).
+- settings.gradle: google() + mavenCentral() + gradlePluginPortal();
+  FAIL_ON_PROJECT_REPOS is NOT set (keep repos here so CI resolves the same).
+- app/build.gradle: namespace/applicationId com.saqib.kitab, compileSdk 35,
+  minSdk 31, targetSdk 35, Java/Kotlin target 17, debug signing via
+  kitab.keystore. Dependencies:
+    okhttp 4.12.0                Gemini Live WebSocket
+    jna 5.13.0 (@aar)            required by vosk-android
+    vosk-android 0.3.47 (@aar)   offline wake-word recognition
+    pdfbox-android 2.0.27.0      Fabby 2.0: PDF text on API 31-34 (section 17)
+    junit 4.13.2 (test only)     WakeWordsTest
+  No AndroidX, no Compose, no Room — deliberate. Adding AndroidX would require
+  reconciling gradle.properties and is NOT needed for any current feature.
+
+--------------------------------------------------------------------------------
+6. GRADLE / CI REALITY (important)
+--------------------------------------------------------------------------------
+There is no gradle wrapper. The GitHub workflow (section 27) installs Gradle
+8.9 with setup-gradle, downloads the Vosk model into assets, and runs
+`gradle assembleDebug`. Unit tests are NOT run by CI; run them manually with
+`gradle testDebugUnitTest` on a machine with JDK 17 + Android SDK 35.
+
+--------------------------------------------------------------------------------
+7. ARCHITECTURE OVERVIEW
+--------------------------------------------------------------------------------
+  UI (MainActivity/ChatView/Bubble)
+      |  intents with string actions        ^ companion @Volatile state (400 ms poll)
+      v                                     |
+  Assistant service — micLoop thread: AudioRecord -> Vosk (wake/capture)
+      |                                    |
+      +-- Live (WebSocket) <--> Gemini Live (voice conversation, tools)
+      +-- gemini() REST <----> Gemini generateContent (typed/voice Q&A)
+      +-- geminiGrounded() <-> Gemini + Google Search grounding (research)
+      +-- Search/PdfRenderer (local PDFs)   TTS (answers + beeps)
+
+Single-writer rule: micLoop owns mic + recognizer + Live lifecycle decisions.
+UI and ChatView only read/write prefs and send intents. Do not add a second
+AudioRecord, a second Live socket, or a second service without removing this
+one — duplicates were the classic failure mode this design avoids.
+
+--------------------------------------------------------------------------------
+8. FOREGROUND LISTENING SERVICE
+--------------------------------------------------------------------------------
+- Service ".Assistant", foregroundServiceType microphone|mediaPlayback,
+  stopWithTask=false, exported=false. Permissions FOREGROUND_SERVICE,
+  FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_MEDIA_PLAYBACK,
+  POST_NOTIFICATIONS (API 33+ runtime), RECORD_AUDIO.
+- Started ONLY from user-visible UI (MainActivity.send / Bubble commands /
+  notification actions re-enter onStartCommand on the running instance).
+  startForeground(id=1) is called in onCreate with explicit types — required
+  on targetSdk 35; keep manifest type and runtime type in sync.
+- Notification channel id "a" (label "Fabby listening", IMPORTANCE_LOW —
+  channel id/name changes reset user settings, id must stay "a"). Content
+  intent opens MainActivity; actions: Mic band/chalayein, Live agent.
+  Title reflects micOn; text shows current status (note() rebuilt on toggle).
+- START_STICKY: after a system kill, Android may restart the service with a
+  null intent and onCreate reposts everything. A sticky restart is still
+  subject to Android 12+ background/microphone restrictions and OEM killers;
+  document limits honestly (see section 30).
+- WakeLock "fabby:mic" (PARTIAL_WAKE_LOCK, non-reference-counted) is held
+  while AudioRecord is open and released on release/stop. Mic loop also
+  detects 10 s of pure-zero frames (mic cut by system/another app) and
+  re-opens AudioRecord; AudioRecord creation failures now retry instead of
+  killing the mic thread (Fabby 2.0).
+
+--------------------------------------------------------------------------------
+9. VOICE PIPELINE (micLoop modes)
+--------------------------------------------------------------------------------
+mode 0 (wake/idle): Vosk grammar-mode Recognizer hears only trigger phrases
+  (+ [unk]). level>threshold for >=4 frames starts capture early when follow-
+  up window (15 s after a spoken answer), talking-with-headset, or pref
+  "always" is on.
+mode 1 (capture): frames buffered (ring buffer keeps last 2.5 s pre-roll),
+  silence/length limits end the utterance -> process(wav) -> answer() ->
+  say() (TTS, mode 3) -> followUntil = now+15 s. In follow-up, no wake word
+  needed for the next question.
+Wake detected (mode 0, WakeWords.containsWake + WakeGate):
+  - pref "wakelive" false (default): beep, capture(25 pre-roll frames),
+    deaf=5 frames to ignore the beep/echo.
+  - pref "wakelive" true: start/ensure Live conversation instead.
+Learning mode ("learn" action): free Recognizer, own silence segmentation,
+  3 samples -> Assistant.pending (JSON list) -> user saves -> prefs "triggers"
+  -> "reload" rebuilds grammar. Unchanged from v1.
+Live active: micLoop forwards every frame to Live.mic() and skips Vosk
+  (askNow is cleared there — neckband presses during Live hush via callback).
+
+--------------------------------------------------------------------------------
+10. WAKE-WORD IMPLEMENTATION (Fabby + Conda)
+--------------------------------------------------------------------------------
+Assistant.triggers() = WakeWords.builtIns(wakefabby, wakeconda) + custom prefs
+"triggers", normalized and de-duplicated. The grammar passed to Vosk is
+triggers + "[unk]". Defaults (toggles ON unless user turns them off):
+- Fabby: fabby, fabi, fabbi, fab be, fab bee, fabbe, fabbee, fab, abby,
+  abbey, tabby, cabby   (last six are pre-2.0 phonetic forms — keep them)
+- Conda: conda, con da, konda, kunda
+- Legacy: hello book
+Matching (WakeWords.containsWake): normalize (lowercase, punctuation->space,
+collapse whitespace), then whole-word/phrase window match on tokens; two-word
+triggers also match squashed ("fabbe") via joined-window compare. Substrings
+inside words ("fabulous", "secondhand", "condemn") never fire.
+WakeGate: 2.5 s global cooldown collapses partial+final duplicates of one
+utterance into one activation.
+Honest limit: vosk-model-small-en-us is a small-vocab model; "fabby"/"conda"
+recognition depends on grammar entry + phonetic luck + mic quality. Grammar
+mode can only output listed phrases, which suppresses false alarms but also
+means an unlisted pronunciation will be heard as the closest listed phrase or
+[unk]. Verify on a real device with the actual neckband mic (section 31);
+if "conda" proves unreliable, add the exact heard form via the teach-a-name
+feature rather than more guesses.
+
+--------------------------------------------------------------------------------
+11. AUDIO INPUT / OUTPUT
+--------------------------------------------------------------------------------
+- Input: AudioRecord, VOICE_COMMUNICATION source, 16 kHz mono PCM16,
+  32 KB buffer, 100 ms frames (3200 B). Bluetooth SCO device is picked via
+  AudioManager.setCommunicationDevice when available; clearCommunicationDevice
+  on release. RMS level published to Assistant.level for Orb/UI.
+- Output (TTS answers): TextToSpeech, utterance chunking (3000 chars),
+  rate from pref "rate", locale ur-PK or en-US by pref "lang"; audio
+  attributes switch to USAGE_VOICE_COMMUNICATION when SCO is active.
+- Output (Live): AudioTrack 24 kHz PCM16, usage voice-communication on SCO
+  else media; server "interrupted" flushes queue+track (barge-in).
+- Echo care: on loudspeaker (non-headset), Live.mic() drops frames for 800 ms
+  after playback starts; capture mode ignores the first frames after beep
+  (deaf counter). A neckband is the intended hands-free path.
+- beep(): ToneGenerator on STREAM_VOICE_CALL for SCO else STREAM_MUSIC.
+
+--------------------------------------------------------------------------------
+12. GEMINI TEXT API (gemini())
+--------------------------------------------------------------------------------
+POST v1beta/models/{prefs.model}:generateContent, header x-goog-api-key from
+prefs "key" (never hardcode; never log). Body: contents[parts] = text prompt +
+media (inline_data audio/wav, image/jpeg, or file parts from chat attach).
+generationConfig: JSON mode for the classifier/rewrite calls, else
+{thinkingConfig:{includeThoughts:true}} with thought parts stored in
+Assistant.thought (shown in ChatView "Soch"). HTTP 400 removes
+generationConfig once (models without thinking support). 404 on attempt 1
+refreshes the model list. 429/5xx friendly Roman-Urdu errors; 3 attempts,
+sleep 2 s*attempt. Fabby 2.0: offline fast-fail via Net.isOnline before any
+socket work. Timeouts: connect 20 s, read 90 s. All callers run off the main
+thread (mic/process/chat/Live-tool threads) — keep it that way.
+
+Models.refresh() (Models.kt) discovers what the key may use; Settings caches
+"models"/"livemodels" JSON lists and the user's picks "model"/"livemodel".
+Default live fallback string in Live.kt setup is only used before first
+refresh; always prefer the refreshed list.
+
+--------------------------------------------------------------------------------
+13. GEMINI LIVE (Live.kt)
+--------------------------------------------------------------------------------
+wss://.../GenerativeService.BidiGenerateContent?key=... (key from prefs).
+Setup: model models/{livemodel}, responseModalities [AUDIO], systemInstruction
+(teacher persona, book list, last opened book/page, language rule), tools
+(functionDeclarations): open_page(book,page), search_books(words),
+search_online(query) [Fabby 2.0], save(list,text). inputAudioTranscription
+ur-PK+en-US or en-US; output transcription likewise.
+Realtime input: audio/pcm;rate=16000 base64 frames; text via type() (chat
+while Live is open); video parts = page JPEGs for open_page.
+Tool execution runs on a throwaway thread per toolCall batch and answers with
+toolResponse functionResponses. search_online delegates to
+Assistant.researchOnline() (REST grounding — see section 20) because the Live
+socket tool surface used here is function declarations only.
+Lifecycle: Assistant owns reconnect: liveEnded() sets backoff
+retryAt = now + 3 s*fails (15 s when offline), gives up after 5 fast fails,
+Live creation is connectivity-gated and try/caught in micLoop (Fabby 2.0).
+Duplicate sockets are prevented by the live!=null checks + wantLive flag.
+
+--------------------------------------------------------------------------------
+14. AUDIO SESSION SUMMARY
+Details live in section 11 (routing/devices) and section 13 (Live audio).
+One-line summary: AudioRecord VOICE_COMMUNICATION 16 kHz in; TTS for spoken
+answers; 24 kHz AudioTrack for Live return audio; SCO device preferred when
+a Bluetooth neckband/headset is the active communication device.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+15. BLUETOOTH NECKBAND / MEDIA BUTTONS
+--------------------------------------------------------------------------------
+Mechanism: framework MediaSession "kitab" (android.media.session — there is
+no AndroidX MediaSessionCompat in this project) + Assistant.claimButton(),
+which plays a short silent static AudioTrack so Android routes headset
+buttons to the most recent media session owner.
+Honoured keys ONLY: KEYCODE_HEADSETHOOK (multifunction), KEYCODE_MEDIA_PLAY_PAUSE,
+KEYCODE_MEDIA_PLAY, KEYCODE_MEDIA_PAUSE (ACTION_DOWN, repeatCount==0).
+Behaviour on press:
+  mic off          -> toggle() on, then capture (askNow)
+  TTS speaking     -> stop TTS (gen++, mode 0), then capture
+  Live active      -> live.hush() (interrupt speech, keep conversation)
+  otherwise        -> capture now (beep + ask)
+All other keycodes return false (pass through). What Android does NOT expose:
+the neckband's physical power button (most brands), brand-app buttons, and
+volume keys are not app media buttons — do not promise them. SCO mic/speaker
+routing is in section 11; Settings -> BLUETOOTH shows the live comm-device
+label (deviceLabel()). Physical verification still needs the user's neckband
+(section 31): button mapping varies by OEM/vendor stack.
+
+--------------------------------------------------------------------------------
+16. PDF LIBRARY AND PAGE RENDERING
+--------------------------------------------------------------------------------
+- prefs "books": JSON array of {uri (persisted content URI), name, offset}.
+  Import takes persistable read permission; duplicates skipped (2.0).
+  offset = PDF page index minus printed page number (user-editable per book,
+  shown in ChatView previews and Search results). Keep the field name!
+- pages(book, number): renders main page (1400 px wide JPEG) and tries
+  previous/next; writes cacheDir/page.jpg (Home preview), records
+  prefs book/page, and calls picked() which saves filesDir/shot<ts>.jpg and
+  prefs chatbook/chatpage/pick so ChatView syncs (section 19).
+- page(uri,index): PdfRenderer render, bounds-checked; errors throw
+  IllegalStateException with Roman-Urdu messages caught by callers.
+- All rendering/extraction must stay off the main thread (ChatView already
+  threads previews; Live tool threads; process thread).
+
+--------------------------------------------------------------------------------
+17. PDF TEXT EXTRACTION AND SEARCH (Search.kt)
+--------------------------------------------------------------------------------
+Cache: filesDir/idx<uri.hashCode()>.txt — page texts joined by \u000c,
+printed page = index+1-offset. Same filename/format for both extractors, so
+caches survive the 2.0 upgrade in both directions.
+- API >= 35: PdfRenderer.Page.textContents (framework). This line is kept
+  verbatim from v1; it is the reason v1 "needed Android 15".
+- API 31-34 (Fabby 2.0): PDFBox-Android (com.tom-roush:pdfbox-android:2.0.27.0)
+  PDDocument + PDFTextStripper per page. PDFBoxResourceLoader.init(ctx) is
+  invoked reflectively once (optional font resources; failure is ignored).
+  Justification: handles ToUnicode CMaps for subset-font textbooks, which a
+  hand-rolled FlateDecode scraper cannot. Scanned/image-only PDFs extract as
+  blank either way — those books still work through page images (vision).
+- Robustness (2.0): per-book try/catch (one bad PDF never aborts the search;
+  a short per-book failure note is included in the result instead), empty
+  cache files are re-extracted, Search.indexed() powers the Library ✓/⏳ line.
+- Scoring (unchanged): keywords = lowercase alphanumeric tokens len>2;
+  page score = 100 per distinct keyword present + occurrence count capped
+  99; pages scoring >=100 qualify; best page per book wins; snippet window
+  is [-300, +900] chars around first matching keyword.
+ROLLBACK NOTE: if the PDFBox artifact ever fails to resolve in CI, remove the
+dependency line in app/build.gradle AND the API<35 branch in Search.extract()
+(replace with the old "Search needs Android 15" string). Nothing else depends
+on PDFBox.
+
+--------------------------------------------------------------------------------
+18. MULTI-BOOK Q&A FLOW (Assistant.answer)
+--------------------------------------------------------------------------------
+Input is JSONObject: {text} (typed) or {inline_data audio/wav} (voice capture).
+1. No books: single gemini() call, answer remembered as src="general".
+2. With books: classifier gemini() (JSON mode) returns
+   {heard, book|null, page|null, question, repeat, topic|null, online}.
+   - heard blank -> "" (silence; nothing spoken)
+   - repeat -> re-speak prefs "answer"
+   - topic -> Search.find(); "Not found…" now answers honestly in Roman Urdu
+     and offers online research instead of feeding an empty extract to the
+     model (2.0); otherwise compare-extracts gemini() call -> src="book".
+   - online (2.0) -> section 20 branch, only when no explicit page was named.
+   - blank question + no page -> "جی، بولیے" (yes, speak)
+3. Book/page path: render main page (+neighbours as context), history =
+   last 6 log entries, saved words/review tails; final gemini() prompt makes
+   the teacher answer about the MAIN page, in pref language, for listening.
+   Trailing tagged lines are harvested locally and never spoken:
+   WORD: -> prefs words, REVIEW: -> prefs review, NOTE: -> prefs notes.
+   Answer remembered with src="book", ref=lastRef ("Book N (name), page P").
+Live path mirrors this through tools (open_page sends images as video parts;
+search_books reuses Search.find) and rememberUrdu() applies the same
+src/ref labelling (lastRef from pages(), lastOnline from researchOnline()).
+
+--------------------------------------------------------------------------------
+19. NOTES, LOG AND SAVED DATA (persistence contract — do not break)
+--------------------------------------------------------------------------------
+SharedPreferences file name: "p". Every key below is load-bearing; renaming
+any of them silently wipes user data on upgrade. New keys need safe defaults
+for old installs (getBoolean(key, true) etc).
+  key            Gemini API key (secret; see section 33)
+  model/livemodel chosen model names; models/livemodels cached JSON lists
+  lang           "ur" (default) | "en"
+  rate           TTS speech rate float (default 1.0)
+  triggers       JSON list of custom wake phrases (learned or typed)
+  always         capture on loud noise without wake name (default false)
+  wakelive       wake name opens Live instead of one-shot capture (default false)
+  wakefabby      Fabby wake enabled (2.0, default true)
+  wakeconda      Conda wake enabled (2.0, default true)
+  research       online research allowed (2.0, default true)
+  books          JSON [{uri,name,offset}] (section 16)
+  book/page      last opened book (1-based) + printed page
+  chatbook/chatpage/pick  ChatView sync from voice page picks (+timestamp)
+  answer         last spoken answer (for "repeat")
+  notes/words/review      appended lines, "• " prefixed, tagged in answer()
+  log            JSON [{q,a,sec,think,img,src,ref}] capped at 50 entries;
+                 img = shot file path (deleted when evicted); src/ref added
+                 in 2.0 — old entries lack them and the UI tolerates absence.
+  asked          first-run permission dialog shown flag
+  <permission string>     has been asked (runtime() helper in MainActivity)
+Files: filesDir/idx<hash>.txt (search caches), filesDir/shot<ts>.jpg (picked
+pages), cacheDir/page.jpg (Home preview), cacheDir/attach<ts> (chat files).
+
+--------------------------------------------------------------------------------
+20. ONLINE RESEARCH (Assistant.geminiGrounded / researchOnline)
+--------------------------------------------------------------------------------
+Triggering (deliberately narrow — never for ordinary book/chat questions):
+- Voice/typed: classifier sets online=true only for current/recent info or an
+  explicit "search online/internet" request, and no book page was named.
+- Live: system prompt says offer after a failed book search; call
+  search_online only for current info or explicit user request.
+Mechanism (REST, same key/model prefs as gemini()): generateContent with
+tools=[{"google_search":{}}] (current Flash grounding format). Response text
+is taken from candidates[0]; citations come ONLY from
+candidates[0].groundingMetadata.groundingChunks[].web.{title,uri}, de-duped,
+max 5 shown, formatted "title — uri". If the chosen model rejects the tool
+(HTTP 400) the call retries once without tools and reports sources as
+unverified — it never fabricates URLs. Offline or research=false returns a
+spoken explanation instead of a network attempt. Results are labelled
+src="online" in chat and announced as online (not from books) in prompts;
+in Live the model is told to mention source titles, never read URLs aloud.
+Model support caveat: grounding availability depends on the selected model/
+key; the fallback path covers unsupported models gracefully.
+
+--------------------------------------------------------------------------------
+21. LOCAL vs ONLINE SPLIT
+--------------------------------------------------------------------------------
+Local (no network, no quota): Vosk wake word + teach-a-name grammar, mic
+session management, PDF rendering, Search.find text search, notes/words/
+review/log, book library, page navigation, TTS (device engine; may itself
+need device voices — failures degrade to silence, answers still shown).
+Online (needs key + internet): Gemini text/vision/audio Q&A, Live voice,
+model discovery, online research. Offline behaviour: gemini() fast-fails
+with a clear message, Live creation/reconnect waits (15 s) instead of
+spinning, wake word + books + notes keep working, UI chip shows Offline.
+Cloud AI is never described as offline anywhere in UI text.
+
+--------------------------------------------------------------------------------
+22. PERMISSIONS
+--------------------------------------------------------------------------------
+RECORD_AUDIO            runtime; required before service start (send() checks)
+POST_NOTIFICATIONS      runtime, API 33+ only (rows/requests guarded in 2.0)
+FOREGROUND_SERVICE + _MICROPHONE + _MEDIA_PLAYBACK   manifest (FGS types)
+INTERNET, WAKE_LOCK, MODIFY_AUDIO_SETTINGS            manifest
+SYSTEM_ALERT_WINDOW     only for Bubble overlay feature (runtime via Settings)
+REQUEST_IGNORE_BATTERY_OPTIMIZATIONS  manifest; requested from Settings row
+No BLUETOOTH_CONNECT: the app never enumerates bonded devices or reads BT
+names, so it is not required for SCO routing via AudioManager APIs used here.
+First-run flow (2.0): mic(+notifications) asked once ("asked" pref, no
+re-prompt loops); overlay/battery asked once via dialog, then Settings rows.
+Denials never crash: send() explains and deep-links to app settings.
+
+--------------------------------------------------------------------------------
+23. UI NAVIGATION AND SCREENS
+--------------------------------------------------------------------------------
+Single Activity, 5 pages in a FrameLayout, bottom bar:
+0 Home (Orb + state/online chips + status + controls + quick access +
+   live preview + page image)   1 Chat (ChatView)   2 Kitabein (library)
+3 Notes (chips)                 4 Settings (sections in section 4)
+System back = default (app exit); service keeps running if started — the
+persistent notification is the control surface (Mic/Live actions, tap opens
+app; stopWithTask=false). Bubble overlay appears on leave, hides on return.
+
+--------------------------------------------------------------------------------
+24. ERROR HANDLING
+--------------------------------------------------------------------------------
+Roman-Urdu user strings are the house style; codes stay in parentheses where
+useful ("Gemini masroof hai (503)"). Coverage: no internet (Net gate +
+IOException), bad key/quota/model (gemini() mapping), Live disconnect
+(backoff in liveEnded, max 5 fast fails), mic unavailable/dead frames
+(reopen loop), audio focus implicit via TTS/AudioTrack, permission denied
+(dialog + settings deep link), PDF import/index failures (per-book notes),
+empty/scanned PDFs (blank extraction, vision still works), Vosk model load
+failure (status "Model load nahi hua"), SCO missing (loudspeaker fallback).
+No sensitive content is logged (there is effectively no Log.* usage; keep it
+that way — Diag.snapshot excludes the key value and any book/audio content).
+
+--------------------------------------------------------------------------------
+25. BUILD INSTRUCTIONS
+--------------------------------------------------------------------------------
+Fastest correct path: push the repo (KitabSathi.zip at root + unchanged
+.github/workflows/build.yml) to GitHub; Actions downloads the Vosk model and
+runs `gradle assembleDebug`, uploading app-debug.apk as artifact "KitabApp".
+Local equivalent: JDK 17, Gradle 8.9, Android SDK platform 35 + build-tools;
+download vosk-model-small-en-us-0.15, unzip to app/src/main/assets/model-en-us,
+`echo v1 > .../model-en-us/uuid`, then `gradle assembleDebug`.
+Run unit tests: `gradle testDebugUnitTest` (WakeWordsTest, pure JVM).
+
+--------------------------------------------------------------------------------
+26. TEST INSTRUCTIONS
+--------------------------------------------------------------------------------
+Automated: WakeWordsTest (wake variants, punctuation/case, non-matches,
+toggles, gate cooldown). Everything else is manual/device (section 31):
+wake both names in quiet/noisy rooms, BT SCO call quality, neckband button,
+Live barge-in, offline airplane-mode pass, API>=35 vs 31-34 book search,
+force-stop/background-kill behaviour per OEM.
+
+--------------------------------------------------------------------------------
+27. GITHUB WORKFLOWS — TWO FILES, BOTH PRESERVED BYTE-FOR-BYTE
+--------------------------------------------------------------------------------
+(a) Repo root .github/workflows/build.yml — the LIVE workflow. It expects a
+    .zip at the repo root, extracts it to src/, finds settings.gradle, injects
+    the Vosk model, builds with system Gradle 8.9, uploads KitabApp artifact.
+    Fabby 2.0 did not touch it. Keep KitabSathi.zip as the ONLY root zip.
+(b) Inside KitabSathi.zip, .github/workflows/build.yml — the ORIGINAL inner
+    workflow from the input zip (assumes project files at repo root). Also
+    preserved byte-for-byte inside the delivered zip.
+They differed before Fabby 2.0 (md5s recorded in the verification report);
+neither was modified. If you ever flatten the zip to the repo root, file (b)
+would replace (a) — know which layout you are deploying before doing that.
+
+--------------------------------------------------------------------------------
+28. SETTINGS / PREFS QUICK REFERENCE
+--------------------------------------------------------------------------------
+See section 19 for the full key contract. Effective defaults for a fresh
+install: lang=ur, rate=1.0, always=false, wakelive=false, wakefabby=true,
+wakeconda=true, research=true, triggers=[] (built-ins still active).
+
+--------------------------------------------------------------------------------
+29. SPEC TRACEABILITY (Fabby 2.0 requirements -> where they live)
+Continuous listening/FGS ....... sections 8, 22 + Assistant.onCreate/micLoop
+Hybrid local/online ............ section 21; Net.kt offline gating
+Fabby + Conda wake words ....... section 10; WakeWords.kt + WakeWordsTest
+Live voice conversation ........ section 13; Live.kt + Assistant.liveEnded
+Neckband media buttons ......... section 15; MediaSession callback + claimButton
+Multi-book PDF teacher ......... sections 16-18; Search.kt + answer()/pages()
+Online research ................ section 20; geminiGrounded()/researchOnline()
+UI states/redesign ............. sections 4, 23; UiState, Orb colours, chips
+Diagnostics .................... Diag.snapshot() in Settings -> APPLICATION
+
+--------------------------------------------------------------------------------
+30. KNOWN LIMITATIONS
+--------------------------------------------------------------------------------
+- Wake-word reliability is model/microphone dependent (section 10). Conda in
+  particular needs on-device confirmation with the user's neckband mic.
+- PDFBox is new in 2.0 and could not be compiled in the agent sandbox (no
+  JDK/Android SDK); first CI build must confirm dependency resolution. API
+  used is the stable 2.0 PDDocument/PDFTextStripper surface; rollback in
+  section 17.
+- Google Search grounding depends on the selected model/key entitlements;
+  unsupported models fall back to ungrounded answers labelled as such.
+- Background survival: START_STICKY + FGS + battery-opt exemption request
+  help, but aggressive OEM killers (some Xiaomi/Oppo/Vivo builds) may still
+  stop the service; Android correctly forbids mic FGS revival after
+  force-stop or permission revocation. The UI says so instead of promising.
+- Neckband power button and vendor buttons are usually invisible to apps.
+- TTS Urdu voices vary by device/engine; missing ur-PK voice = silent speech
+  with text still shown in preview/chat.
+- Search is keyword-based (no stemming/embeddings); Urdu book text needs
+  English keywords from the classifier — by design, documented in prompts.
+- Live sessions are ended by Google periodically; reconnect logic covers it,
+  but a long conversation can still hop sessions and lose Live context.
+
+--------------------------------------------------------------------------------
+31. NEEDS PHYSICAL DEVICE TESTING (do not claim verified without it)
+--------------------------------------------------------------------------------
+[ ] "Fabby" and "Conda" wake from locked screen / other app foreground
+[ ] Neckband: SCO mic input + speaker output, multifunction/play-pause button
+    for start / hush-TTS / hush-Live, button while screen off
+[ ] Live conversation: barge-in, follow-ups without wake word, reconnects
+[ ] Airplane mode: wake + book Q&A local, online/Live graceful offline copy
+[ ] Book search on API 31-34 (PDFBox) vs API 35+ (native) with a subset-font PDF
+[ ] Background survival overnight + after task swipe (stopWithTask=false)
+[ ] Floating Bubble over other apps; notification actions while screen off
+[ ] First-run permission journey (deny -> Settings path -> grant)
+
+--------------------------------------------------------------------------------
+32. RECOMMENDED FUTURE WORK
+--------------------------------------------------------------------------------
+- Record the exact Vosk-heard forms for Fabby/Conda on the real neckband and
+  prune/extend WakeWords lists from evidence (keep WakeWordsTest green).
+- Add CI test step (gradle testDebugUnitTest) in a NEW workflow file — never
+  edit the preserved build.yml; or run tests locally per release.
+- Optional: AndroidX MediaSessionCompat + MediaButtonReceiver if OEM button
+  routing proves unreliable with the framework session (bigger change; weigh
+  against current no-AndroidX simplicity).
+- Stemming for Search (light suffix rules) only with tests; keep scores stable.
+- Explicit "Open book page" deep link from a chat answer to Library.
+
+--------------------------------------------------------------------------------
+33. SECURITY
+--------------------------------------------------------------------------------
+- The Gemini key lives ONLY in prefs ("key"), sent as x-goog-api-key header
+  (REST) or ?key= query (Live socket URL — unavoidable for that API; never
+  log URLs). It is never hardcoded, never in Diag output, never in this file.
+- The committed kitab.keystore + passwords in app/build.gradle are the
+  pre-existing debug signing setup for CI artifacts. Treat the keystore as
+  a secret anyway: anyone with it can sign updates users will accept.
+- Book URIs need persistable permission (taken at import); shot/cache files
+  stay in app-private storage. Exported=false on the service; no exported
+  providers/receivers exist.
+- Diagnostics export contains device/model/state only — safe to paste into
+  a chat for debugging, but review before sharing publicly anyway.
+
+--------------------------------------------------------------------------------
+34. HOW TO MODIFY SAFELY (future agent checklist)
+--------------------------------------------------------------------------------
+1. Never rename prefs keys, the prefs file "p", channel id "a", package id,
+   book JSON fields (uri/name/offset), or log fields q/a/sec/think/img.
+   New log/pref fields must be optional-read (optString/getBoolean default).
+2. Keep status strings ("Band hai" etc.) or update ALL literal comparisons;
+   keep setting uiState beside status at the same transition points.
+3. micLoop thread owns AudioRecord/Recognizer/Live creation. UI code must
+   go through intents (send actions), never touch those objects directly.
+4. Live single-instance invariant: check live/wantLive before constructing;
+   every construction path needs try/catch -> liveEnded().
+5. All network + PDF work off the main thread. No new Log.* of keys, URLs
+   with keys, transcripts, or book text.
+6. WakeWords stays Android-free so WakeWordsTest keeps running on a plain
+   JVM. Run gradle testDebugUnitTest after touching it.
+7. Do not edit either workflow file (section 27). If CI breaks, fix the
+   project, not the workflow.
+8. After changes: gradle assembleDebug + testDebugUnitTest locally or via
+   CI artifact, then device-test section 31 items touched by the change.
+9. Preserve the single-ZIP delivery shape: root KitabSathi.zip is what the
+   live workflow builds. Keep exactly one .zip at the repo root.
+
+--- end of handoff ---
