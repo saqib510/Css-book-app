@@ -21,7 +21,7 @@ Language of the UI: mostly Roman Urdu, dark navy theme. Keep that voice.
 --------------------------------------------------------------------------------
 - applicationId / namespace : com.saqib.kitab      (do not rename; data depends on it)
 - App label                 : "Fabby"              (AndroidManifest.xml)
-- versionCode 14, versionName "2.0"                (app/build.gradle)
+- versionCode 15, versionName "2.0.1"                (app/build.gradle)
 - minSdk 31 (Android 12), targetSdk 35, compileSdk 35
 - Debug signing uses the committed app/kitab.keystore (alias/passwords are in
   app/build.gradle, pre-existing). This lets GitHub Actions produce an
@@ -678,5 +678,24 @@ Diagnostics .................... Diag.snapshot() in Settings -> APPLICATION
    CI artifact, then device-test section 31 items touched by the change.
 9. Preserve the single-ZIP delivery shape: root KitabSathi.zip is what the
    live workflow builds. Keep exactly one .zip at the repo root.
+
+--------------------------------------------------------------------------------
+35. POST-2.0 CRASH HARDENING (2.0.1, versionCode 15)
+--------------------------------------------------------------------------------
+A user report ("app crashes on opening", no logcat captured) led to a
+defensive audit of every code path executed at startup. Fixes applied:
+- Library show() no longer loads the Search/PDFBox classes during onCreate
+  (inline cache-file check indexReady() + optString book names + guarded
+  initial show()). Search/PDFBox linkage problems now degrade per-book
+  inside Search.find (catch Throwable) instead of crashing.
+- MainActivity UI tick is wrapped in try/catch(Throwable) and always
+  reschedules: one bad pref/log/image can no longer crash the open app.
+- Assistant.onCreate startForeground: typed call falls back to the plain
+  call, then to stopSelf() — a rejected FGS start (permission state, STICKY
+  restart, OEM quirks) can no longer restart-crash-loop the process.
+- micLoop AudioRecord/Live creation catches widened to Throwable;
+  triggers() tolerates malformed custom wake-name JSON.
+If a crash is reported again, capture `adb logcat` AndroidRuntime stack
+first (see FABBY_2_VERIFICATION_REPORT.txt addendum) before changing code.
 
 --- end of handoff ---

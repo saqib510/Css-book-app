@@ -234,4 +234,23 @@ KitabSathi.zip rebuilt from the validated staging tree and re-verified with
 unzip -t + inner-workflow md5 after the final rebuild. Final APK must be
 built by GitHub Actions using the unchanged repo-root workflow.
 
+--------------------------------------------------------------------------------
+ADDENDUM — 2.0.1 STARTUP-CRASH HARDENING (versionCode 15)
+--------------------------------------------------------------------------------
+User report after 2.0 install: "on opening app it crashes" (no logcat/stack
+trace was captured despite being requested). Cause therefore NOT proven;
+treated as startup-path audit + hardening. Evidence labels:
+- Launch path re-audited end-to-end ......... PASS (source inspection)
+- Search/PDFBox removed from launch path ..... PASS by inspection (indexReady
+  inline check; Search.find per-book catch widened to Throwable)
+- UI tick exception guard + reschedule ........ PASS by inspection
+- startForeground fallback cascade ............ PASS by inspection
+- triggers()/mic creation Throwable guards .... PASS by inspection
+- Kotlin/Gradle/APK build ..................... NOT VERIFIED locally (no JDK/
+  SDK in sandbox, as before) — must pass GitHub Actions on the merge commit
+- On-device "no longer crashes on open" ....... NOT VERIFIED — requires the
+  user's phone retest of the 2.0.1 APK. If it still crashes, a logcat
+  AndroidRuntime stack trace is required to fix the actual root cause.
+Workflow md5s unchanged by this addendum (re-checked at packaging).
+
 --- end of report ---
